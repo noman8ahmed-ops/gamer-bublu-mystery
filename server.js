@@ -1,0 +1,17 @@
+const express=require("express"),http=require("http"),{Server}=require("socket.io"),crypto=require("crypto");
+const app=express(),server=http.createServer(app),io=new Server(server,{cors:{origin:"*"}});
+app.use(express.static("public"));app.get("/health",(_,res)=>res.json({ok:true,game:"The Hollow House"}));
+const rooms=new Map(),CLUES=[{id:"key",name:"The Brass Key",x:-7,z:-5,note:"A brass key engraved with 1907."},{id:"diary",name:"Torn Diary Page",x:7,z:-5,note:"The clock remembers what the house forgets."},{id:"orb",name:"Blue Memory Orb",x:-7,z:6,note:"Look beneath the silent portrait."},{id:"portrait",name:"Hidden Portrait",x:7,z:6,note:"The final code is 1907."}];
+const clean=n=>String(n||"").slice(0,24).replace(/[<>]/g,"");
+function state(r){return{code:r.code,players:[...r.players.values()],clues:r.clues,started:r.started,solved:r.solved};}
+function broadcast(r){io.to(r.code).emit("state",state(r));}
+function join(s,r,name,cb){if(r.players.size>=2)return cb({ok:false,error:"This room already has two players."});const character=r.players.size?"nomnom":"bublu",fallback=character==="bublu"?"Gamer Bublu":"Smexy Nom Nom",p={id:s.id,name:clean(name)||fallback,character,x:character==="bublu"?-2:2,z:10,rotation:0};r.players.set(s.id,p);s.join(r.code);s.data.roomCode=r.code;cb({ok:true,code:r.code,character,name:p.name});broadcast(r);if(r.players.size===2){r.started=true;io.to(r.code).emit("notice","Both investigators are here. Find all four clues and escape!");broadcast(r);}}
+io.on("connection",s=>{
+s.on("createRoom",({name}={},cb=()=>{})=>{let code=crypto.randomBytes(3).toString("hex").toUpperCase();while(rooms.has(code))code=crypto.randomBytes(3).toString("hex").toUpperCase();const r={code,players:new Map(),clues:[],started:false,solved:false};rooms.set(code,r);join(s,r,name,cb);});
+s.on("joinRoom",({code,name}={},cb=()=>{})=>{const r=rooms.get(String(code||"").toUpperCase());if(!r)return cb({ok:false,error:"Room code not found."});join(s,r,name,cb);});
+s.on("move",d=>{const r=rooms.get(s.data.roomCode),p=r?.players.get(s.id);if(!p||!r.started||r.solved)return;const x=Number(d?.x),z=Number(d?.z),rotation=Number(d?.rotation);if(![x,z,rotation].every(Number.isFinite))return;p.x=Math.max(-13,Math.min(13,x));p.z=Math.max(-13,Math.min(13,z));p.rotation=rotation;s.to(r.code).emit("playerMoved",{id:p.id,x:p.x,z:p.z,rotation:p.rotation});});
+s.on("collectClue",({id}={})=>{const r=rooms.get(s.data.roomCode),p=r?.players.get(s.id),c=CLUES.find(v=>v.id===id);if(!r||!p||!r.started||r.solved||!c||r.clues.includes(id)||Math.hypot(p.x-c.x,p.z-c.z)>2.8)return;r.clues.push(id);io.to(r.code).emit("clueFound",{clue:c,by:p.name});if(r.clues.length===4){r.solved=true;io.to(r.code).emit("victory","You uncovered the secret and escaped the Hollow House together!");}broadcast(r);});
+s.on("chat",({message}={})=>{const r=rooms.get(s.data.roomCode),p=r?.players.get(s.id),m=String(message||"").trim().slice(0,180);if(r&&p&&m)io.to(r.code).emit("chat",{name:p.name,message:m});});
+s.on("disconnect",()=>{const code=s.data.roomCode,r=rooms.get(code);if(!r)return;r.players.delete(s.id);if(!r.players.size)rooms.delete(code);else{r.started=false;io.to(code).emit("notice","Your partner disconnected. Waiting for them to rejoin.");broadcast(r);}});
+});
+server.listen(process.env.PORT||3000,"0.0.0.0",()=>console.log("Hollow House server ready"));
